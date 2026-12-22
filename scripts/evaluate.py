@@ -48,7 +48,7 @@ class EvalDataset(Dataset):
         self.data_root = Path(data_root)
         
         import pandas as pd
-        labels_df = pd.read_csv(self.data_root / "labels.csv")
+        labels_df = pd.read_csv(self.data_root / "labels.csv", dtype={"id": str})
         
         with open(self.data_root / f"{split}_list.txt") as f:
             split_ids = set(line.strip() for line in f if line.strip())
@@ -188,7 +188,7 @@ def main():
     
     # Load model
     print(f"\nLoading {args.model} model from {args.checkpoint}...")
-    checkpoint = torch.load(args.checkpoint, map_location='cpu')
+    checkpoint = torch.load(args.checkpoint, map_location='cpu', weights_only=False)
     
     if args.model == 'student':
         model = EdgeStudent(

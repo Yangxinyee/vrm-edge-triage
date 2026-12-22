@@ -45,7 +45,8 @@ def _load_backbone_weights(backbone: nn.Module, checkpoint_path: str) -> Dict[st
 
     Mismatched or task-head keys are skipped so training can proceed safely.
     """
-    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    # The EVA-X file stores numpy scalars, which weights_only=True (PyTorch >= 2.6 default) rejects.
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     if not isinstance(ckpt, dict):
         return {"loaded": 0, "skipped": 0, "missing": len(backbone.state_dict())}
 
@@ -53,11 +54,17 @@ def _load_backbone_weights(backbone: nn.Module, checkpoint_path: str) -> Dict[st
     state_dict = _strip_prefix(state_dict, "module.")
     state_dict = _strip_prefix(state_dict, "backbone.")
 
+    # EVA-X (xformers SwiGLU) names -> timm names; both pack gate and value in one matrix.
+    state_dict = {
+        k.replace("mlp.w12.", "mlp.fc1.").replace("mlp.w3.", "mlp.fc2."): v
+        for k, v in state_dict.items()
+    }
     current = backbone.state_dict()
     filtered = {}
     skipped = 0
     for key, value in state_dict.items():
-        if key.startswith(("head.", "classifier.", "fc_norm.", "norm.")):
+        # RoPE tables are recomputed by timm; mask token and heads are not part of the encoder.
+        if "rope." in key or key.startswith(("mask_token", "lm_head.", "head.", "classifier.")):
             skipped += 1
             continue
         if key in current and current[key].shape == value.shape:
@@ -65,6 +72,12 @@ def _load_backbone_weights(backbone: nn.Module, checkpoint_path: str) -> Dict[st
         else:
             skipped += 1
 
+    missing = sorted(set(current) - set(filtered))
+    if missing:
+        raise RuntimeError(
+            f"{checkpoint_path} covers only {len(filtered)}/{len(current)} encoder tensors "
+            f"(first missing: {missing[:3]}). Training on would leave the rest randomly initialised."
+        )
     load_result = backbone.load_state_dict(filtered, strict=False)
     return {
         "loaded": len(filtered),
@@ -122,12 +135,17 @@ class EdgeStudent(nn.Module):
 
         last_error = None
         for name in candidates:
+            # EVA-X tiny uses 16px patches with RoPE defined on the 14x14 grid.
+            extra = {}
+            if not pretrained and name.startswith("eva02_tiny_patch14_224"):
+                extra = {"patch_size": 16, "ref_feat_shape": (14, 14)}
             try:
                 model = timm.create_model(
                     name,
                     pretrained=pretrained,
                     num_classes=0,
                     global_pool="",
+                    **extra,
                 )
                 return name, model
             except Exception as exc:  # pragma: no cover - fallback path

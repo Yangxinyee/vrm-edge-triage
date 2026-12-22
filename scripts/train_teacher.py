@@ -76,7 +76,7 @@ class TriageDataset(Dataset):
     
     def _load_labels(self):
         import pandas as pd
-        return pd.read_csv(self.data_root / "labels.csv")
+        return pd.read_csv(self.data_root / "labels.csv", dtype={"id": str})
     
     def _find_image(self, image_id: str) -> Optional[Path]:
         for ext in ['.png', '.jpg', '.jpeg']:

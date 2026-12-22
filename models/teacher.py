@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Optional, Tuple, Dict
-from transformers import AutoModel, AutoTokenizer
+import open_clip
 
 
 class LatentQueryAlignment(nn.Module):
@@ -149,11 +149,14 @@ class TeacherModel(nn.Module):
         self.num_classes = num_classes
         
         # Load BiomedCLIP
-        self.clip_model = AutoModel.from_pretrained(model_name)
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        # (published in open_clip format only; transformers.AutoModel cannot load it)
+        self.clip_model = open_clip.create_model(f"hf-hub:{model_name}")
+        self.tokenizer = open_clip.get_tokenizer(f"hf-hub:{model_name}").tokenizer
+        self.vision_encoder = self.clip_model.visual.trunk  # timm ViT-B/16
+        self.text_encoder = self.clip_model.text.transformer  # PubMedBERT
         
-        # Get hidden dimension from model config
-        self.hidden_dim = self.clip_model.config.projection_dim
+        # Shared embedding size of BiomedCLIP
+        self.hidden_dim = 512
         
         # Freeze most layers, unfreeze last N for fine-tuning
         self._freeze_encoders(unfreeze_layers)
@@ -168,8 +171,8 @@ class TeacherModel(nn.Module):
         )
         
         # Projection layers to match dimensions if needed
-        vision_dim = self.clip_model.config.vision_config.hidden_size
-        text_dim = self.clip_model.config.text_config.hidden_size
+        vision_dim = self.vision_encoder.num_features
+        text_dim = self.text_encoder.config.hidden_size
         
         self.vision_proj = nn.Linear(vision_dim, self.hidden_dim) if vision_dim != self.hidden_dim else nn.Identity()
         self.text_proj = nn.Linear(text_dim, self.hidden_dim) if text_dim != self.hidden_dim else nn.Identity()
@@ -192,13 +195,13 @@ class TeacherModel(nn.Module):
             param.requires_grad = False
             
         # Unfreeze last N layers of vision encoder
-        vision_layers = self.clip_model.vision_model.encoder.layers
+        vision_layers = self.vision_encoder.blocks
         for layer in vision_layers[-unfreeze_layers:]:
             for param in layer.parameters():
                 param.requires_grad = True
                 
         # Unfreeze last N layers of text encoder
-        text_layers = self.clip_model.text_model.encoder.layer
+        text_layers = self.text_encoder.encoder.layer
         for layer in text_layers[-unfreeze_layers:]:
             for param in layer.parameters():
                 param.requires_grad = True
@@ -213,13 +216,12 @@ class TeacherModel(nn.Module):
 
     def encode_image(self, images: torch.Tensor) -> torch.Tensor:
         """Extract image features using vision encoder."""
-        outputs = self.clip_model.vision_model(images)
-        features = outputs.last_hidden_state  # [B, num_patches+1, vision_dim]
+        features = self.vision_encoder.forward_features(images)  # [B, num_patches+1, vision_dim]
         return self.vision_proj(features)
 
     def encode_text(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         """Extract text features using text encoder."""
-        outputs = self.clip_model.text_model(input_ids=input_ids, attention_mask=attention_mask)
+        outputs = self.text_encoder(input_ids=input_ids, attention_mask=attention_mask)
         features = outputs.last_hidden_state  # [B, seq_len, text_dim]
         return self.text_proj(features)
 

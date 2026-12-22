@@ -54,7 +54,7 @@ class VRMDataset(Dataset):
         
         # Load labels
         import pandas as pd
-        labels_df = pd.read_csv(self.data_root / "labels.csv")
+        labels_df = pd.read_csv(self.data_root / "labels.csv", dtype={"id": str})
         
         # Load split
         with open(self.data_root / f"{split}_list.txt") as f:
@@ -65,6 +65,11 @@ class VRMDataset(Dataset):
         # Load variational samples
         with open(samples_file) as f:
             self.variational_samples = json.load(f)
+        missing = sum(d['id'] not in self.variational_samples for d in self.data)
+        if missing and split == 'train':
+            # A placeholder report would give these images a meaningless teacher target.
+            print(f"Dropping {missing}/{len(self.data)} training images without generated reports")
+            self.data = [d for d in self.data if d['id'] in self.variational_samples]
         
         # Transforms
         if split == 'train':
@@ -103,7 +108,7 @@ class VRMDataset(Dataset):
         
         # Get variational samples
         samples = self.variational_samples.get(image_id, ["No report available."])
-        samples = samples[:self.k_samples]
+        samples = list(samples[:self.k_samples])
         # Pad if less than k_samples
         while len(samples) < self.k_samples:
             samples.append(samples[0])
@@ -314,7 +319,7 @@ def main():
     # Load teacher (frozen)
     print("Loading teacher model...")
     teacher = TeacherModel().to(device)
-    teacher.load_state_dict(torch.load(args.teacher_checkpoint)['model_state_dict'])
+    teacher.load_state_dict(torch.load(args.teacher_checkpoint, map_location='cpu', weights_only=False)['model_state_dict'])
     teacher.eval()
     for p in teacher.parameters():
         p.requires_grad = False
